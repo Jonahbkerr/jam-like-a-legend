@@ -1,4 +1,5 @@
 import type { Lane } from './types';
+import { readSetting, writeSetting } from '../state/library';
 
 /** Keyboard fallback: D F J K L ; (left to right), U (above J) opens the hi-hat. */
 export const KEY_TO_LANE: Record<string, Lane> = {
@@ -113,7 +114,7 @@ const LABELS_KEY = 'drumlab:key-labels';
 
 function load<T>(key: string, fallback: T): T {
   try {
-    const raw = localStorage.getItem(key);
+    const raw = readSetting(key);
     if (raw) return JSON.parse(raw) as T;
   } catch {
     // ignore
@@ -121,12 +122,9 @@ function load<T>(key: string, fallback: T): T {
   return fallback;
 }
 
+/** in this browser and the song library, so every port and build of the app keeps the pad map */
 function save(key: string, value: unknown) {
-  try {
-    localStorage.setItem(key, JSON.stringify(value));
-  } catch {
-    // ignore
-  }
+  writeSetting(key, JSON.stringify(value));
 }
 
 export function loadCustomMap(): Record<number, Lane> {

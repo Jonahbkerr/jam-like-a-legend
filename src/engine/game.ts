@@ -31,6 +31,11 @@ export interface Hud {
   countBeat: number;
   lastJudge: { j: Judgement; lane: Lane } | null;
   seconds: number;
+  /** where the run is (what is heard), in lesson beats or song seconds */
+  pos: number;
+  /** the stretch that plays, and can be seeked in practice: the looped section, else the whole piece */
+  posStart: number;
+  posEnd: number;
 }
 
 export interface RunResult {
@@ -191,7 +196,8 @@ export class GameEngine {
 
   private mode: GameMode = 'performance';
   private notes: Note[] = [];
-  private judged: (Judgement | null)[] = []; // null = pending
+  /** null = still to play; 'skip' = jumped over by a seek (not a miss, not counted) */
+  private judged: (Judgement | 'skip' | null)[] = [];
   private deltas: number[] = [];
 
   private phase: Phase = 'idle';
@@ -442,6 +448,34 @@ export class GameEngine {
     this.anchor = { beat, musicBeat, time: t };
   }
 
+  /** the stretch that plays: the looped section, else the whole lesson (beats) or song (seconds) */
+  private range(): [number, number] {
+    if (this.section) return [this.section.start, this.section.end];
+    if (this.songMode) return [0, this.chart?.durationSec ?? this.buffer?.duration ?? 0];
+    return [0, this.lesson?.totalBeats ?? 0];
+  }
+
+  /**
+   * Move the music, the chart and the clicks to position `t` (section loops
+   * and seeks). `now` is the game clock at this instant, which carries on
+   * without a step.
+   */
+  private jumpTo(t: number, now: number) {
+    // Song clock: the anchor says where the playhead is, and the playhead runs
+    // one output latency ahead of what is heard (now() subtracts it). So the
+    // anchor sits that much later than the game clock, and the note at `t` is
+    // due when its sound arrives.
+    const time = this.songMode && this.player ? now + this.calOffset() : now;
+    this.anchor = { beat: t, musicBeat: this.musicBeatFor(t), time };
+    if (this.player) {
+      this.player.seek(t);
+      this.anchorPos = this.player.position;
+    } else {
+      this.anchorPos = 0;
+    }
+    if (this.usesClickList) this.seekClicks(t);
+  }
+
   load(
     lesson: Lesson,
     mode: GameMode,
@@ -451,6 +485,8 @@ export class GameEngine {
     this.songMode = false;
     this.chart = null;
     this.buffer = null;
+    // stop the music of the run before this one; dropping the player would leave it playing
+    this.player?.stop();
     this.player = null;
     this.backingDone = false;
     this.mode = mode;
@@ -479,6 +515,8 @@ export class GameEngine {
     this.songMode = true;
     this.chart = chart;
     this.buffer = buffer;
+    // stop the music of the run before this one; dropping the player would leave it playing
+    this.player?.stop();
     this.player = null;
     this.backingDone = false;
     this.mode = mode;
@@ -563,6 +601,9 @@ export class GameEngine {
         this.player = new SongPlayer(actx, this.buffer, dest, () => {
           this.backingDone = true;
         });
+        // a new player starts at full speed: give it the practice tempo, or the
+        // screen says 70% while the music plays at 100%
+        this.player.setTempo(this.bpmMul);
       }
     }
     this.lastFrame = performance.now();
@@ -637,6 +678,41 @@ export class GameEngine {
     this.reAnchor();
     if (this.phase === 'playing') this.player?.resume();
     this.pushHud(true);
+  }
+
+  /**
+   * Jump to a position (lesson beats or song seconds), playing or paused.
+   * Practice only: a scored run is played from start to end. Notes before the
+   * new position are passed over without counting as misses; notes from there
+   * on can be played, again if they were played before.
+   */
+  seek(to: number) {
+    if (this.mode !== 'practice' || (this.phase !== 'countin' && this.phase !== 'playing')) return;
+    const [lo, hi] = this.range();
+    const t = Math.min(Math.max(to, lo), Math.max(lo, hi - (this.songMode ? 0.05 : 0.01)));
+    // a "wait for me" pause becomes a plain pause: the note it waited for may be behind us now
+    if (this.paused && this.pauseReason === 'wait') {
+      this.pauseReason = 'user';
+      this.waitIdx = -1;
+    }
+    const now = this.now();
+    const fromCountIn = this.phase === 'countin';
+    this.phase = 'playing'; // a seek during the count-in skips the rest of it
+    this.jumpTo(t, now);
+    if (fromCountIn && this.player && !this.paused) {
+      this.player.start();
+      this.anchorPos = this.player.position;
+    }
+    for (let i = 0; i < this.notes.length; i++) {
+      this.judged[i] = this.notes[i].t < t - 1e-6 ? (this.judged[i] ?? 'skip') : null;
+    }
+    this.backingDone = false;
+    this.pushHud(true);
+  }
+
+  /** jump forward or back from where the run is now */
+  seekBy(delta: number) {
+    this.seek(this.beatNow() + delta);
   }
 
   /**
@@ -738,7 +814,9 @@ export class GameEngine {
     this.phase = 'done';
     this.player?.stop();
     this.player = null;
-    const total = this.notes.length;
+    // notes tried: every note once in a run played straight through; a looped
+    // or seeked practice run counts each try, and no note it skipped
+    const total = this.hits + this.misses;
     const accuracy = total > 0 ? this.weightSum / total : 0;
     const id = this.songMode && this.chart ? this.chart.id : (this.lesson?.id ?? 'lesson');
     const result: RunResult = {
@@ -803,19 +881,8 @@ export class GameEngine {
 
       // loop jump (practice mode with a section selected)
       if (this.section && this.beatNow() >= this.section.end) {
-        this.anchor = {
-          beat: this.section.start,
-          musicBeat: this.musicBeatFor(this.section.start),
-          time: now,
-        };
+        this.jumpTo(this.section.start, now);
         this.judged = this.notes.map(() => null);
-        if (this.player) {
-          this.player.seek(this.section.start);
-          this.anchorPos = this.player.position;
-        } else {
-          this.anchorPos = 0;
-        }
-        if (this.usesClickList) this.seekClicks(this.section.start);
         this.pushHud(true);
       }
 
@@ -873,13 +940,16 @@ export class GameEngine {
     if (!this.lesson && !this.chart) return;
     if (!force && this.phase === 'playing' && this.paused) return;
     const judgedCount = this.judged.filter((j) => j !== null).length;
+    // accuracy is over notes tried, so a loop or a seek back cannot push it past 100%
+    const tried = this.hits + this.misses;
+    const [posStart, posEnd] = this.range();
     const baseBpm = this.songMode ? (this.chart?.bpm ?? 120) : (this.lesson?.bpm ?? 100);
     const countInBeats = this.songMode ? (this.chart?.countInBeats ?? 4) : (this.lesson?.countInBeats ?? 4);
     this.onHud({
       phase: this.phase,
       mode: this.mode,
       paused: this.paused,
-      accuracy: judgedCount > 0 ? this.weightSum / judgedCount : 0,
+      accuracy: tried > 0 ? this.weightSum / tried : 0,
       combo: this.combo,
       maxCombo: this.maxCombo,
       score: this.score,
@@ -902,6 +972,9 @@ export class GameEngine {
           : 0,
       lastJudge: null,
       seconds: this.playSeconds,
+      pos: Math.min(posEnd, Math.max(posStart, this.beatNow())),
+      posStart,
+      posEnd,
     });
   }
 
@@ -1186,6 +1259,18 @@ export class GameEngine {
       ctx.font = `500 13px ${FONT}`;
       ctx.fillStyle = INK.text2;
       ctx.fillText(`Count-in ${k} of ${countInBeats}`, midX, h / 2 + 36);
+    }
+
+    // paused by the player (the pause button, Space, or the settings panel)
+    if (this.paused && this.pauseReason === 'user') {
+      ctx.textAlign = 'center';
+      ctx.fillStyle = 'rgba(13,14,16,0.72)';
+      ctx.beginPath();
+      ctx.roundRect(midX - 54, top + 12, 108, 30, 8);
+      ctx.fill();
+      ctx.fillStyle = INK.text;
+      ctx.font = `600 14px ${FONT}`;
+      ctx.fillText('Paused', midX, top + 32);
     }
 
     // wait mode prompt

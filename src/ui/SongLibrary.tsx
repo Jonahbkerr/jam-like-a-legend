@@ -4,6 +4,8 @@ import { mergeStem } from '../engine/chart/pipeline';
 import type { ChartAnalysis } from '../engine/chart/pipeline';
 import type { GameMode } from '../engine/game';
 import { deleteSong, getSong, listSongs, putSong } from '../engine/songstore';
+import { libraryInfo, libraryProblem, readSetting, writeSetting } from '../state/library';
+import type { LibraryInfo } from '../state/library';
 import type { SongMeta } from '../engine/songstore';
 import {
   DEFAULT_SETTINGS,
@@ -47,13 +49,7 @@ interface Working {
 type StemState = 'off' | 'running' | 'done' | 'failed';
 
 const SEPARATE_KEY = 'drumlab:separate';
-const readSeparate = () => {
-  try {
-    return localStorage.getItem(SEPARATE_KEY) !== '0';
-  } catch {
-    return true;
-  }
-};
+const readSeparate = () => readSetting(SEPARATE_KEY) !== '0';
 
 /** separation jobs by song id, so a song saved mid-separation can be updated when it ends */
 const stemJobs = new Map<string, Promise<ChartAnalysis>>();
@@ -79,7 +75,10 @@ function startStems(id: string, buffer: AudioBuffer, mix: ChartAnalysis, onProgr
 const fmtSec = (s: number) => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, '0')}`;
 
 export default function SongLibrary({ progress, onPlay }: Props) {
-  const [songs, setSongs] = useState<SongMeta[]>([]);
+  /** null until the first list arrives (copying a browser's songs into the library can take a moment) */
+  const [songs, setSongs] = useState<SongMeta[] | null>(null);
+  /** where songs are kept: the library file, or (null) this browser */
+  const [library, setLibrary] = useState<LibraryInfo | null | undefined>(undefined);
   const [working, setWorking] = useState<Working | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
   const [stage, setStage] = useState<{ stage: string; p: number } | null>(null);
@@ -102,11 +101,17 @@ export default function SongLibrary({ progress, onPlay }: Props) {
   const tapsRef = useRef<number[]>([]);
 
   const refresh = useCallback(() => {
-    void listSongs().then(setSongs);
+    listSongs()
+      .then(setSongs)
+      .catch((e: unknown) => {
+        setSongs((s) => s ?? []);
+        setError(`Could not read your songs: ${e instanceof Error ? e.message : String(e)}`);
+      });
   }, []);
 
   useEffect(() => {
     refresh();
+    void libraryInfo().then(setLibrary);
   }, [refresh]);
 
   const onFile = async (f: File | null) => {
@@ -397,11 +402,7 @@ export default function SongLibrary({ progress, onPlay }: Props) {
                       checked={separate}
                       onChange={(e) => {
                         setSeparate(e.target.checked);
-                        try {
-                          localStorage.setItem(SEPARATE_KEY, e.target.checked ? '1' : '0');
-                        } catch {
-                          // private mode: the choice lasts this session
-                        }
+                        writeSetting(SEPARATE_KEY, e.target.checked ? '1' : '0');
                       }}
                     />
                   </label>
@@ -448,7 +449,11 @@ export default function SongLibrary({ progress, onPlay }: Props) {
 
       {error && <p className="notice">{error}</p>}
 
-      {songs.length === 0 && !working ? (
+      {songs === null ? (
+        <p className="faint" role="status" style={{ padding: '18px 0' }}>
+          Loading your songs…
+        </p>
+      ) : songs.length === 0 && !working ? (
         <div className="empty">
           <h2>No songs yet</h2>
           <p style={{ marginBottom: 18 }}>MP3, M4A, WAV or OGG. Nothing is uploaded.</p>
@@ -552,6 +557,26 @@ export default function SongLibrary({ progress, onPlay }: Props) {
         </ul>
       )}
 
+      {library !== undefined && (
+        <p className="credit library-where">
+          {library ? (
+            <>
+              Your songs are saved in <span className="mono">{library.file}</span>, so they stay whichever port or build of the app you
+              open.
+            </>
+          ) : (
+            <>
+              Your songs are saved in this browser only, so they belong to this address (
+              <span className="mono">{location.host}</span>).{' '}
+              {/sqlite/i.test(libraryProblem() ?? '')
+                ? 'Run the app with Node.js 22.13 or newer to keep them in the song library file instead.'
+                : libraryProblem()
+                  ? `${libraryProblem()}.`
+                  : ''}
+            </>
+          )}
+        </p>
+      )}
       <p className="credit">
         Drum detection: ADTOF model (Zehren, Alunno & Bientinesi, 2023), CC BY-NC-SA 4.0. Drum separation: Demucs v4 (Meta, MIT),
         downloaded once from Hugging Face. Audio never leaves this computer.

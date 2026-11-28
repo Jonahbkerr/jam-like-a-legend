@@ -18,6 +18,8 @@ gstack `browse`. Run from the repo root with the dev server on :5173.
 - `fake-midi.js` replaces Web MIDI with a fake USB kit; `window.__midiHit(38)`
   sends a hit (used to test pad assignment on the Kit page).
 
+Set `JLL_URL` to run them against another address (default `http://localhost:5173/`).
+
 ```bash
 e2e/timing/lesson-test.sh 12                 # Backbeat Basics, 12 s
 e2e/timing/song-test.sh "Full kit" 0 26 one-step-closer   # level, queue ms, seconds, song title

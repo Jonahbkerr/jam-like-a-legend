@@ -164,6 +164,8 @@ export class SongPlayer {
     }
     this.shifter = null;
     try {
+      // stopping fires `ended` too: only a source that plays to its end means the song is over
+      if (this.plain) this.plain.onended = null;
       this.plain?.stop();
     } catch {
       // ignore

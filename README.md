@@ -12,19 +12,24 @@ difficulty levels.
 
 **Play along.** Each drum has its own row, and its notes move toward a hit
 line. Hit the pad as a note arrives and the hit is graded, from Perfect down
-to a miss. Accuracy, streak and score are at the top of the screen.
+to a miss. Accuracy, streak and score are at the top of the screen. Pause and
+play at any time with the button or Space.
 
-![The play screen during a song: a row for each drum, notes moving toward the hit line, and accuracy, streak and score at the top](docs/screenshots/play.png)
+![The play screen during a song in Practice: a pause button and a timeline above a row for each drum, notes moving toward the hit line, and accuracy, streak and score at the top](docs/screenshots/play.png)
+
+**Practice the hard parts.** Practice mode jumps to any part of a song or
+lesson (drag the timeline, or press ← and →), loops a section and slows it
+down. Perform mode plays it from start to end and earns the stars.
 
 **Learn one skill at a time.** Nine short lessons cover rudiments, grooves
-and fills. Perform mode earns up to three stars a lesson; Practice mode slows
-anything down.
+and fills, up to three stars each.
 
 ![The Learn page: lessons listed under Rudiments and Grooves, each with its tempo, difficulty and stars](docs/screenshots/learn.png)
 
 **Turn your own songs into drum charts.** Import an MP3, M4A, WAV or OGG file
 and the drum part is written out for you, from a simple pulse up to the full
-part. The audio never leaves your computer.
+part. The audio never leaves your computer: songs are kept in a library file
+on it (see [Your songs](#your-songs)).
 
 ![The import preview: a track's detected tempo, its levels, and the first two bars of its drum chart](docs/screenshots/import.png)
 
@@ -44,7 +49,34 @@ npm install
 npm run dev        # http://localhost:5173
 ```
 
-Needs [Node.js](https://nodejs.org) 20.19 or newer (`npm` comes with it).
+Needs [Node.js](https://nodejs.org) 22.13 or newer (`npm` comes with it).
+
+On the play screen, Space pauses and plays, ← and → jump back and forward in
+Practice (5 seconds of a song, a bar of a lesson), and Esc opens the settings.
+
+### Your songs
+
+Imported songs, progress (stars, bests, streak) and kit settings are saved in
+one SQLite file on your computer, the song library:
+
+| System | Library file |
+|---|---|
+| macOS | `~/Library/Application Support/Jam Like a Legend/library.sqlite` |
+| Windows | `%APPDATA%\Jam Like a Legend\library.sqlite` |
+| Linux | `~/.local/share/jam-like-a-legend/library.sqlite` |
+
+Set `JLL_DATA_DIR` to keep it somewhere else. Every port and build of the app
+on the computer shares it (`npm run dev`, or `npm run build` then
+`npm run preview`), and so does a fresh download of the project. The Songs
+page shows where it is. The app's dev and preview servers serve it under
+`/api/` (`server/library.ts`) to the app's own page only.
+
+Before the library, songs lived in the browser, which keeps a separate store
+for each address: open the app on another port and they seemed gone. Opening
+the new version once at the old address (for example
+`npm run dev -- --port 5174`) copies that browser's songs and progress into
+the library. Without the library (Node.js older than 22.13, or the built app
+served as plain files) songs stay in the browser, and the Songs page says so.
 
 Plug the kit in over USB before opening the page (Chrome or Edge, which have
 Web MIDI). Kit setup maps pads to lanes; keyboard fallback is D F J K L ;, with

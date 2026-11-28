@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import type { CSSProperties } from 'react';
 import { GameEngine } from '../engine/game';
 import type { GameMode, Hud, RunResult } from '../engine/game';
 import type { Lesson } from '../engine/types';
@@ -9,6 +10,7 @@ import { LANES, LANE_LABEL } from '../engine/types';
 import type { Lane } from '../engine/types';
 import Icon from './Icon';
 import KitView from './KitView';
+import { readSetting, writeSetting } from '../state/library';
 import type { KitHandle, KitLabel } from './KitView';
 
 interface Props {
@@ -31,14 +33,8 @@ const MIDI_LABEL: Record<string, string> = {
 };
 
 const SHOW_KIT_KEY = 'drumlab:show-kit';
-const readShowKit = () => {
-  try {
-    // the drums are drawn in the chart's row labels; the full kit below is opt-in
-    return localStorage.getItem(SHOW_KIT_KEY) === '1';
-  } catch {
-    return false;
-  }
-};
+// the drums are drawn in the chart's row labels; the full kit below is opt-in
+const readShowKit = () => readSetting(SHOW_KIT_KEY) === '1';
 
 
 const fmtSec = (s: number) => {
@@ -69,6 +65,7 @@ export default function PlayView({ lesson, song, initialMode, levels, level, onL
     [hints],
   );
   const [hud, setHud] = useState<Hud | null>(null);
+  const hudRef = useRef<Hud | null>(null);
   const [mode, setMode] = useState<GameMode>(initialMode ?? 'performance');
   const [sectionIdx, setSectionIdx] = useState(-1);
   const [bpmMul, setBpmMul] = useState(1);
@@ -79,7 +76,7 @@ export default function PlayView({ lesson, song, initialMode, levels, level, onL
   const [midiStatus, setMidiStatus] = useState('checking MIDI…');
   const [menuOpen, setMenuOpen] = useState(false);
   const [calMs, setCalMs] = useState<number | null>(() => {
-    const v = localStorage.getItem('drumlab:cal-ms');
+    const v = readSetting('drumlab:cal-ms');
     return v !== null ? Number(v) : null;
   });
 
@@ -98,7 +95,10 @@ export default function PlayView({ lesson, song, initialMode, levels, level, onL
 
   // wire engine callbacks once
   useEffect(() => {
-    engine.onHud = (h) => setHud(h);
+    engine.onHud = (h) => {
+      hudRef.current = h;
+      setHud(h);
+    };
     engine.onResult = (r) => onFinishRef.current(r);
     // the drawn kit: hits light a drum, misses flash it, next notes glow
     engine.onFlash = (lane, vel) => kitRef.current?.strike(lane, vel);
@@ -109,7 +109,7 @@ export default function PlayView({ lesson, song, initialMode, levels, level, onL
       if (kit) kit.cue(engine.cueLevels(cues));
     };
     if (canvasRef.current) engine.attach(canvasRef.current);
-    const savedCal = localStorage.getItem('drumlab:cal-ms');
+    const savedCal = readSetting('drumlab:cal-ms');
     engine.setCalibration(savedCal !== null ? Number(savedCal) : null);
     const startMode = initialMode ?? 'performance';
     if (song) engine.loadSong(song.chart, song.buffer, startMode, { sectionIndex: -1, bpmMul: 1, waitMode: false, speed: 1 });
@@ -169,6 +169,32 @@ export default function PlayView({ lesson, song, initialMode, levels, level, onL
     setMenuOpen(false);
   }, [engine]);
 
+  // the pause button and Space: with the settings panel open, play also closes it
+  const togglePause = useCallback(() => {
+    if (menuOpen) resume();
+    else if (hudRef.current?.paused) engine.resume();
+    else engine.pause();
+  }, [engine, menuOpen, resume]);
+
+  // dragging the timeline: hold the music while the thumb moves, carry on when it is let go
+  const [scrub, setScrub] = useState<number | null>(null);
+  const scrubbing = useRef(false);
+  const startScrub = () => {
+    if (scrubbing.current) return;
+    scrubbing.current = true;
+    const wasPlaying = hudRef.current ? !hudRef.current.paused : false;
+    if (wasPlaying) engine.pause();
+    const end = () => {
+      window.removeEventListener('pointerup', end);
+      window.removeEventListener('pointercancel', end);
+      scrubbing.current = false;
+      setScrub(null);
+      if (wasPlaying) engine.resume();
+    };
+    window.addEventListener('pointerup', end);
+    window.addEventListener('pointercancel', end);
+  };
+
   const changeMode = (m: GameMode) => {
     setMode(m);
     setSectionIdx(-1);
@@ -178,20 +204,42 @@ export default function PlayView({ lesson, song, initialMode, levels, level, onL
 
   const acc = hud ? Math.round(hud.accuracy * 100) : 0;
   const combo = hud?.combo ?? 0;
-  const done = hud && hud.notesTotal > 0 ? hud.notesDone / hud.notesTotal : 0;
+  // the timeline: where the run is, in song seconds or lesson beats
+  const running = hud?.phase === 'countin' || hud?.phase === 'playing';
+  const paused = !!hud?.paused;
+  const canSeek = mode === 'practice' && running;
+  const posStart = hud?.posStart ?? 0;
+  const posEnd = hud?.posEnd ?? 0;
+  const pos = scrub ?? hud?.pos ?? 0;
+  const posLabel = isSong ? fmtSec(pos) : `Bar ${Math.floor(pos / 4) + 1}`;
+  const endLabel = isSong ? fmtSec(posEnd) : `of ${Math.ceil(posEnd / 4)}`;
+  const seekStep = isSong ? 5 : 4; // arrow keys: five seconds of a song, one bar of a lesson
   const midiOk = midiStatus.startsWith('MIDI:');
   const autoMs = Math.round(sharedAudio.latencySec() * 1000);
 
-  // Esc opens and closes the settings panel
+  // Esc opens and closes the settings panel; Space pauses and plays; the arrow keys jump (practice)
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.key !== 'Escape') return;
-      if (menuOpen) resume();
-      else openMenu();
+      if (e.key === 'Escape') {
+        if (menuOpen) resume();
+        else openMenu();
+        return;
+      }
+      if (e.metaKey || e.ctrlKey || e.altKey) return;
+      // a focused control keeps its own keys: Space presses a button, arrows move a slider
+      const tag = (e.target as HTMLElement | null)?.tagName;
+      const onControl = tag === 'INPUT' || tag === 'SELECT' || tag === 'TEXTAREA';
+      if (e.code === 'Space' && !onControl && tag !== 'BUTTON') {
+        e.preventDefault();
+        if (!e.repeat) togglePause();
+      } else if ((e.key === 'ArrowLeft' || e.key === 'ArrowRight') && !onControl) {
+        e.preventDefault();
+        engine.seekBy(e.key === 'ArrowLeft' ? -seekStep : seekStep);
+      }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [menuOpen, openMenu, resume]);
+  }, [engine, menuOpen, openMenu, resume, togglePause, seekStep]);
 
   return (
     <div className="play">
@@ -239,8 +287,41 @@ export default function PlayView({ lesson, song, initialMode, levels, level, onL
         </div>
       </header>
 
-      <div className="play-progress" aria-hidden="true">
-        <span style={{ width: `${done * 100}%` }} />
+      <div className="transport">
+        <button
+          type="button"
+          className="btn btn-icon"
+          aria-label={paused ? 'Play' : 'Pause'}
+          title={paused ? 'Play (Space)' : 'Pause (Space)'}
+          onClick={togglePause}
+          disabled={!running}
+        >
+          <Icon name={paused ? 'play' : 'pause'} />
+        </button>
+        <span className="transport-time">{posLabel}</span>
+        <input
+          type="range"
+          className="transport-seek"
+          aria-label={isSong ? 'Position in the song' : 'Position in the lesson'}
+          title={
+            mode === 'practice'
+              ? `Drag to jump to another part (or the left and right arrow keys)`
+              : `Switch to Practice to jump to another part`
+          }
+          min={posStart}
+          max={Math.max(posEnd, posStart + 0.01)}
+          step={isSong ? 0.1 : 0.25}
+          value={pos}
+          style={{ '--fill': `${posEnd > posStart ? Math.min(100, Math.max(0, ((pos - posStart) / (posEnd - posStart)) * 100)) : 0}%` } as CSSProperties}
+          disabled={!canSeek}
+          onPointerDown={canSeek ? startScrub : undefined}
+          onChange={(e) => {
+            const v = Number(e.target.value);
+            if (scrubbing.current) setScrub(v);
+            engine.seek(v);
+          }}
+        />
+        <span className="transport-time end">{endLabel}</span>
       </div>
 
       <div className="stage">
@@ -345,8 +426,8 @@ export default function PlayView({ lesson, song, initialMode, levels, level, onL
                   </div>
                 ) : (
                   <p className="faint" style={{ fontSize: 12.5 }}>
-                    Perform plays the full {isSong ? 'song' : 'lesson'} at full tempo and earns stars. Switch to Practice to loop a
-                    section or slow it down.
+                    Perform plays the full {isSong ? 'song' : 'lesson'} at full tempo and earns stars. Switch to Practice to jump to any
+                    part, loop a section or slow it down.
                   </p>
                 )}
 
@@ -375,11 +456,7 @@ export default function PlayView({ lesson, song, initialMode, levels, level, onL
                       checked={showKit}
                       onChange={(e) => {
                         setShowKit(e.target.checked);
-                        try {
-                          localStorage.setItem(SHOW_KIT_KEY, e.target.checked ? '1' : '0');
-                        } catch {
-                          // private mode: the choice lasts this session
-                        }
+                        writeSetting(SHOW_KIT_KEY, e.target.checked ? '1' : '0');
                       }}
                     />
                   </label>
@@ -412,7 +489,7 @@ export default function PlayView({ lesson, song, initialMode, levels, level, onL
                         const v = Number(e.target.value);
                         setCalMs(v);
                         engine.setCalibration(v);
-                        localStorage.setItem('drumlab:cal-ms', String(v));
+                        writeSetting('drumlab:cal-ms', String(v));
                       }}
                     />
                     <span className="field-hint">
@@ -427,7 +504,7 @@ export default function PlayView({ lesson, song, initialMode, levels, level, onL
                       onClick={() => {
                         setCalMs(null);
                         engine.setCalibration(null);
-                        localStorage.removeItem('drumlab:cal-ms');
+                        writeSetting('drumlab:cal-ms', null);
                       }}
                     >
                       Use the device value ({autoMs} ms)

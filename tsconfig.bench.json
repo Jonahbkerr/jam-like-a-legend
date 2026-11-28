@@ -6,5 +6,5 @@
     "module": "esnext",
     "target": "es2023"
   },
-  "include": ["bench", "src/engine", "src/soundtouch.d.ts"]
+  "include": ["bench", "src/engine", "src/state", "server", "src/soundtouch.d.ts"]
 }

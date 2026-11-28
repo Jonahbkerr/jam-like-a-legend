@@ -1,5 +1,6 @@
 import react from '@vitejs/plugin-react'
 import { defaultClientConditions, defineConfig } from 'vite'
+import { songLibrary } from './server/library.ts'
 
 const ISOLATION = {
   'Cross-Origin-Opener-Policy': 'same-origin',
@@ -8,7 +9,8 @@ const ISOLATION = {
 
 // https://vite.dev/config/
 export default defineConfig({
-  plugins: [react()],
+  // songs, progress and kit settings in one SQLite file every port and build shares (server/library.ts)
+  plugins: [react(), songLibrary()],
   // onnxruntime-web's "extern wasm" build loads its wasm glue (.mjs) and wasm
   // from URLs we pass (worker.ts). Its default build inlines the glue, and the
   // thread workers it starts then look for a file the production build does

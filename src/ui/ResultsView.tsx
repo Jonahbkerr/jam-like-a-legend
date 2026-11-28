@@ -4,17 +4,14 @@ import Stars from './Stars';
 import { starsForAccuracy } from '../engine/judge';
 import { sharedAudio } from '../engine/audio';
 import { useState } from 'react';
+import { readSetting, writeSetting } from '../state/library';
 
 const CAL_KEY = 'drumlab:cal-ms';
 
 /** timing offset currently in use (ms): the saved one, or the device's reported latency */
 function currentCalMs(): number {
-  try {
-    const v = localStorage.getItem(CAL_KEY);
-    if (v !== null && Number.isFinite(Number(v))) return Number(v);
-  } catch {
-    // storage blocked: fall through to auto
-  }
+  const v = readSetting(CAL_KEY);
+  if (v !== null && Number.isFinite(Number(v))) return Number(v);
   return Math.round(sharedAudio.latencySec() * 1000);
 }
 
@@ -43,11 +40,7 @@ export default function ResultsView({ title, kicker, result, isBest, nextLabel, 
   const [applied, setApplied] = useState<number | null>(null);
   const applyShift = () => {
     const next = Math.max(-100, Math.min(500, Math.round(currentCalMs() + lean)));
-    try {
-      localStorage.setItem(CAL_KEY, String(next));
-    } catch {
-      // storage blocked: nothing to persist
-    }
+    writeSetting(CAL_KEY, String(next));
     setApplied(next);
   };
   const acc = Math.round(result.accuracy * 100);

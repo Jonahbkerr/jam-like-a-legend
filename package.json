@@ -15,7 +15,7 @@
     "build": "tsc -b && vite build",
     "lint": "oxlint",
     "preview": "vite preview",
-    "test": "tsc -p tsconfig.bench.json --noEmit && node --import tsx --test bench/charts.test.ts bench/consensus.test.ts bench/demucs.test.ts bench/midi.test.ts bench/rowdrum.test.ts",
+    "test": "tsc -p tsconfig.bench.json --noEmit && node --import tsx --test bench/charts.test.ts bench/consensus.test.ts bench/demucs.test.ts bench/midi.test.ts bench/rowdrum.test.ts bench/play.test.ts bench/library.test.ts",
     "bench": "tsx bench/run.ts"
   },
   "dependencies": {
